@@ -144,21 +144,16 @@ test('set archives the previous plan (max 3) and the reminder reports completion
   expect((kept.get('history:s1') as { goal: string }[]).map(h => h.goal)).toEqual(['D', 'C', 'B'])
 })
 
-test('ToolUse row is one line per action; other tools pass through', async ($, on) => {
-  const plan = { shape: 'plan-2', value: { goal: 'G', steps: [{ text: 'a', status: 'done' }, { text: 'b', status: 'pending' }] } }
-  on('state.get', () => ({ value: { value: plan, version: 1 } }))
+test('plan rows and results draw nothing; other tools and expanded views pass through', async ($, on) => {
   on('ui.render', ($, e) => { const { Text } = $.ui.resolve(e); return <Text>engine row</Text> })
-  const row = async (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
-    const ui = await $.ui.mount({ plugin: 'todo-panel', component: 'ToolUse', requestId: 't1', props: { tool_use_id: 't1', tool, input, isRunning: false, isErrored: false, isInterrupted: false, ...extra }, surface: 'terminal' } as never)
+  const texts = async (component: 'ToolUse' | 'ToolResult', tool: string, extra: Record<string, unknown> = {}) => {
+    const ui = await $.ui.mount({ plugin: 'todo-panel', component, requestId: 't1', props: { tool_use_id: 't1', tool, input: {}, output: '✔ 1 a', isRunning: false, isErrored: false, isInterrupted: false, ...extra }, surface: 'terminal' } as never)
     const out = (await ui.findAll({ type: 'Text' })).map(t => t.text)
     await ui.unmount()
     return out
   }
-  expect(await row(PLAN, { action: 'set', goal: 'G', steps: ['a', 'b'] })).toEqual(['📋 set "G" (0/2)'])
-  // text comes from the call's own output, not the live plan (state says 'b', the call said 'old b')
-  expect(await row(PLAN, { action: 'update', step: 2, status: 'in_progress' }, { output: '✔ 1 a\n▶ 2 old b' })).toEqual(['📋 2 🔄 old b'])
-  expect(await row(PLAN, { action: 'update', step: 2, status: 'in_progress' }, { isRunning: true })).toEqual(['📋 2 🔄 '])
-  expect(await row(PLAN, { action: 'revise', steps: ['a', 'x'] }, { output: '✔ 1 a\n○ 2 x' })).toEqual(['📋 revised (1/2)'])
-  expect(await row(PLAN, { action: 'update', step: 9, status: 'done' }, { isErrored: true, output: 'Error: no step 9, the plan has 2.' })).toEqual(['📋 ⚠ Error: no step 9, the plan has 2.'])
-  expect(await row('Bash', { command: 'ls' })).toEqual(['engine row'])
+  expect(await texts('ToolUse', PLAN)).toEqual([])
+  expect(await texts('ToolResult', PLAN)).toEqual([])
+  expect(await texts('ToolResult', PLAN, { isExpanded: true })).toEqual(['engine row'])
+  expect(await texts('ToolUse', 'Bash')).toEqual(['engine row'])
 })

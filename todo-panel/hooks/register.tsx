@@ -168,19 +168,15 @@ export const register: Register = on => {
     )
   })
 
-  // One line in place of the call's row; the model's result is untouched. Reads the plan as of drawing.
-  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    const { tool, input, isErrored, isExpanded, output } = e.props
-    if (tool !== 'mcp__todo-panel__plan' || isExpanded) return next(e)
-    const { Text } = $.ui.resolve(e)
-    const i = input as PlanInput
-    if (isErrored) return <Text color="red">📋 ⚠ {output as string}</Text>
-    if (i.action === 'set') return <Text>📋 set "{i.goal}" (0/{i.steps!.length})</Text>
-    // the call's own result text (one "<icon> <n> <text>" line per step), not live state: later plans must not rewrite old rows
-    const rows = String(output ?? '').split('\n').filter(Boolean)
-    if (i.action === 'revise') return <Text>📋 revised ({rows.filter(r => r.startsWith(ICON.done)).length}/{rows.length})</Text>
-
-    return <Text>📋 {i.step} {MARK[i.status!]} {rows[i.step! - 1]?.replace(/^\S+ \d+ /, '') ?? ''}</Text>
+  // plan calls are noise in the transcript (the pane shows the plan): draw nothing, ctrl+o still shows them
+  const hidden = (p: { tool: string; isExpanded?: boolean }) => p.tool === 'mcp__todo-panel__plan' && !p.isExpanded
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
+    const { Box } = $.ui.resolve(e)
+    return hidden(e.props) ? <Box /> : next(e)
+  })
+  on('ui.render', { component: 'ToolResult' }, ($, e, next) => {
+    const { Box } = $.ui.resolve(e)
+    return hidden(e.props) ? <Box /> : next(e)
   })
 
   // Loads after model-switch and agent-statusline, so its next(e) holds their rows: the button ends up under them, right-aligned.
