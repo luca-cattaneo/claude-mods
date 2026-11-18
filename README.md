@@ -27,8 +27,10 @@ Keep `agent-statusline` first: that order puts its row under the switch. Each mo
 
 Picks from the bar last for the session only. `/model` and `/effort` set the default. `auto` uses the default model with per-model effort.
 
+While a subagent is open, the bar shows and sets that subagent's model and effort (from its next request; effort changes may only land on a step with new input).
+
 ## agent-statusline
 
 A copy of the old `~/.claude/statusline.mjs`: model, context bar, project/git, 5h/7d quotas and session duration, in the same colors. Open a subagent and its model and context take over the row. Use it in place of the `statusLine` setting.
 
-Limits: a subagent's window is guessed (200k, or 1M for `[1m]` models), and its context shows `--` until its first reply.
+Limits: a subagent's window is guessed from its model id (Claude Code's per-model defaults), or the host's real one when it runs the main loop's model, and its context shows `--` until its first reply.

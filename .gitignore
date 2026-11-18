@@ -1,3 +1,4 @@
 # written by Claude Code at each load
 .claude-plugin/types/
 tsconfig.json
+.work-files

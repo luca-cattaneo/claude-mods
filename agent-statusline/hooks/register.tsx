@@ -13,8 +13,8 @@ const quotaColor = (p: number) => (p >= 90 ? 'ansi256(1)' : p >= 75 ? 'ansi256(1
 const clamp = (p: number) => Math.round(Math.min(100, Math.max(0, p)))
 const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`)
 const prettyModel = (m: string) => m.replace(/^claude-/, '').replace(/-(\d+)-(\d+)/, ' $1.$2').replace(/^\w/, c => c.toUpperCase())
-// code simplification: the API gives no subagent window; 1M for a [1m] id, else 200k. Add a model → window entry if one reads off.
-const windowOf = (m: string) => (m.includes('[1m]') ? 1_000_000 : 200_000)
+// code simplification: mirrors Claude Code's documented per-model defaults (1M: [1m], fable/mythos, opus >= 4.7, sonnet >= 5, haiku >= 5.5), guessed from the id since the host gives no subagent window. A new family/version needs a new threshold.
+const windowOf = (m: string) => (/\[1m\]|fable|mythos|(?:opus-(?:4-(?:[7-9]|\d\d)|[5-9]|\d\d)|sonnet-(?:[5-9]|\d\d)|haiku-(?:5-(?:[5-9]|\d\d)|[6-9]|\d\d))(?!\d)/.test(m) ? 1_000_000 : 200_000)
 const WINDOWS: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
 const fmtReset = (iso: string | undefined) => {
   if (!iso) return ''
@@ -47,7 +47,7 @@ export const register: Register = on => {
     if (!(await read($, agents))[id]) await update($, agents, a => ({ ...a, [id]: { model: e.model } }))
     const r = yield* next(e)
     const u = r.usage
-    if (u) await update($, agents, a => ({ ...a, [id]: { model: u.model, tokens: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens } }))
+    if (u) await update($, agents, a => ({ ...a, [id]: { model: e.model.startsWith(u.model) ? e.model : u.model, tokens: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens } }))
     return r
   })
 
@@ -70,7 +70,7 @@ export const register: Register = on => {
     const row = ledger[id ?? 'main']
     const model = row?.model ?? (id ? undefined : await $.session.model())
     const tokens = id ? row?.tokens : (usage.context.tokens ?? 0)
-    const size = id ? (model ? windowOf(model) : 0) : usage.context.window
+    const size = !id || model === ledger.main?.model ? usage.context.window : model ? windowOf(model) : 0 // same model as the main loop: the host's real window
     const p = id ? (tokens !== undefined && size ? clamp((tokens / size) * 100) : 0) : clamp(usage.context.percent ?? 0)
     const git = await gitSegment($, cwd).catch(() => '') // a timeout rejects
     const cols = e.viewport?.columns ?? 80 // absent where no surface measured: the middle width

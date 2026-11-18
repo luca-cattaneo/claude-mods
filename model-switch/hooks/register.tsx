@@ -1,5 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
+import type { AgentPick, AgentRow } from '../types'
 
 const model = atom({ plugin: 'model-switch', key: 'model' } as const, '?')
 const effort = atom({ plugin: 'model-switch', key: 'effort' } as const, '?')
@@ -10,6 +11,12 @@ const pickModel = atom({ plugin: 'model-switch', key: 'pickModel' } as const, ''
 const pickEffort = atom({ plugin: 'model-switch', key: 'pickEffort' } as const, '')
 // code simplification: the account default model is learned at session start only when no /model is saved; else the 'opus' alias
 const defaultModel = atom({ plugin: 'model-switch', key: 'defaultModel' } as const, 'opus')
+// Per open subagent: what its last request went out with, and the picks made on the bar while its transcript was open.
+const agents = atom({ plugin: 'model-switch', key: 'agents' } as const, {} as Record<string, AgentRow>)
+const agentPicks = atom({ plugin: 'model-switch', key: 'agentPicks' } as const, {} as Record<string, AgentPick>)
+
+// code simplification: PromptHint has no view, so the open agent is sniffed from AbovePrompt; drop it when PromptHint gets `view`.
+let viewAgentId: string | undefined
 
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku'] // most → least powerful
 const ADVISORS = ['off', 'fable', 'opus', 'sonnet'] // /advisor validates; haiku as advisor makes no sense
@@ -34,7 +41,12 @@ export const register: Register = on => {
 
   // Defaults come from what the engine resolves; the bar's session picks then rewrite the main-loop request.
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId !== undefined) return yield* next(e)
+    if (e.agentId !== undefined) {
+      const p = (await read($, agentPicks))[e.agentId] ?? {}
+      const out = { ...e, ...(p.model && { model: p.model }), ...(p.effort && { effort: p.effort as (typeof EFFORTS_T)[number] }) }
+      await update($, agents, a => ({ ...a, [e.agentId!]: { model: out.model, effort: out.effort === undefined ? 'n/a' : String(out.effort) } }))
+      return yield* next(out)
+    }
     await update($, model, () => e.model)
     await update($, effort, () => (e.effort === undefined ? 'n/a' : String(e.effort)))
     const pm = await read($, pickModel)
@@ -76,31 +88,49 @@ export const register: Register = on => {
     return r
   })
 
+  // Draws nothing: only learns which transcript is in view (state writes are denied while drawing, hence a module variable).
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    const id = e.props.view.agentId
+    if (id !== viewAgentId) {
+      viewAgentId = id
+      $.ui.invalidate('ui.render') // the guard above stops the redraw from looping
+    }
+    return next(e)
+  })
+
   // Footer slot under the input: the selector bar. The engine draws its hint line above.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const hint = await next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
     const pm = await read($, pickModel)
     const pe = await read($, pickEffort)
-    const m = pm || (await read($, model))
-    const lvl = pe || (await read($, effort))
-    const adv = await read($, advisor)
+    const id = viewAgentId
+    const ap = id ? (await read($, agentPicks))[id] : undefined
+    const ar = id ? (await read($, agents))[id] : undefined
+    let m = id ? ap?.model || ar?.model || '' : pm || (await read($, model))
+    let lvl = id ? ap?.effort || ar?.effort || '' : pe || (await read($, effort))
+    let adv = await read($, advisor)
+    // /clear and /new continue under a new session id (fresh state, no session.start): until a turn writes them, show the live values.
+    if (!id && m === '?') m = await $.session.model()
+    if (!id && lvl === '?') lvl = String((await $.settings.read({ key: 'effortLevel' })) ?? '?')
+    if ((await $.state.get({ plugin: 'model-switch', key: 'advisor' })).value === undefined) adv = String((await $.settings.read({ key: 'advisorModel' })) ?? 'off')
     const autoDefault = (await read($, auto)) === 'on'
-    const mAuto = pm === 'auto' || (autoDefault && !pm) // a group goes gray while it is on auto
-    const eAuto = pe === 'auto' || (autoDefault && !pe)
-    const isAuto = mAuto && eAuto
+    const mAuto = !id && (pm === 'auto' || (autoDefault && !pm)) // a group goes gray while it is on auto
+    const eAuto = !id && (pe === 'auto' || (autoDefault && !pe))
+    const isAuto = mAuto && eAuto // never in a subagent view
     const advOff = adv === 'off' // advisor off: the whole group goes gray
 
     const setAuto = () => {
+      if (id) return void update($, agentPicks, ({ [id]: _, ...rest }) => rest)
       void update($, pickModel, () => 'auto')
       void update($, pickEffort, () => 'auto')
     }
-    const setModel = (name: string) => void update($, pickModel, () => name)
+    const setModel = (name: string) => void (id ? update($, agentPicks, a => ({ ...a, [id]: { ...a[id], model: name } })) : update($, pickModel, () => name))
     const setAdvisor = (name: string) => {
       void update($, advisor, () => name)
       void $.command.run({ command: 'advisor', args: name })
     }
-    const setEffort = (name: string) => void update($, pickEffort, () => name)
+    const setEffort = (name: string) => void (id ? update($, agentPicks, a => ({ ...a, [id]: { ...a[id], effort: name } })) : update($, pickEffort, () => name))
 
     return (
       <Box flexDirection="column">
