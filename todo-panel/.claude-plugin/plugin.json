@@ -1,1 +1,1 @@
-{ "name": "todo-panel", "version": "0.3.1", "description": "A plan tool the model keeps up to date, a pane beside the chat, a status-line counter and a reminder on each prompt", "types": "./types/index.d.ts" }
+{ "name": "todo-panel", "version": "0.4.0", "description": "A plan tool the model keeps up to date, a pane beside the chat, a status-line counter and a reminder on each prompt", "types": "./types/index.d.ts" }

@@ -45,6 +45,8 @@ test('plan tool drives the pane, status, reminder and edit counter', async ($, o
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(await rows()).toEqual(['No plan yet'])
+  await $.prompt.submit(PROMPT)
+  expect(context).toEqual([expect.stringMatching(/^Planning: /)])
 
   expect((await plan({ action: 'set', goal: 'G', steps: ['a', 'b', 'c'] })).result).toBe('○ 1 a\n○ 2 b\n○ 3 c')
   expect(opened).toEqual(['todos'])
@@ -64,7 +66,7 @@ test('plan tool drives the pane, status, reminder and edit counter', async ($, o
   for (let i = 0; i < 3; i++) await $.tool.call({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b' })
   expect(statuses.at(-1)).toBe('📋 1/3 · ⏱3')
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual(['Plan "G": ✅1/3 · now: x · next: y · ⚠ 3 edits since last plan update'])
+  expect(context).toEqual(['Plan "G": ✅1/3 · now: x · next: y · ⚠ 3 actions since last plan update'])
 
   await plan({ action: 'update', step: 3, status: 'dropped' })
   expect(statuses.at(-1)).toBe('📋 1/3')
@@ -138,7 +140,7 @@ test('set archives the previous plan (max 3) and the reminder reports completion
 
   await plan({ action: 'update', step: 1, status: 'done' })
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual(['Plan "B" complete (1/1). For new work, call plan set.'])
+  expect(context).toEqual([expect.stringMatching(/^Plan "B" complete \(1\/1\)\. Planning: /)])
 
   for (const g of ['C', 'D', 'E']) await plan({ action: 'set', goal: g, steps: ['s'] })
   expect((kept.get('history:s1') as { goal: string }[]).map(h => h.goal)).toEqual(['D', 'C', 'B'])
@@ -156,4 +158,74 @@ test('plan rows and results draw nothing; other tools and expanded views pass th
   expect(await texts('ToolResult', PLAN)).toEqual([])
   expect(await texts('ToolResult', PLAN, { isExpanded: true })).toEqual(['engine row'])
   expect(await texts('ToolUse', 'Bash')).toEqual(['engine row'])
+})
+
+const gateSetup = ($: any, on: any) => {
+  const store = new Map<string, { value: unknown; version: number }>()
+  on('state.get', (_: unknown, e: any) => ({ value: store.get(`${e.plugin}/${e.key}`) ?? { value: undefined, version: 0 } }))
+  on('state.set', (_: unknown, e: any) => {
+    const version = (store.get(`${e.plugin}/${e.key}`)?.version ?? 0) + 1
+    store.set(`${e.plugin}/${e.key}`, { value: e.value, version })
+    return { value: { isSet: true as const, version } }
+  })
+  on('store.set', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.status', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} }))
+  const plan = (input: Record<string, unknown>) => $.tool.call({ tool: PLAN, ...input } as never)
+  const edit = (agentId?: string) => $.tool.call({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b', ...(agentId && { agentId }) } as never) as Promise<{ deny?: string }>
+  const read = () => $.tool.call({ tool: 'Read', file_path: '/a' } as never) as Promise<{ deny?: string }>
+  return { plan, edit, read }
+}
+
+test('prompt.compose adds the planning section last', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [{ id: 'engine', text: 'x', scope: 'shared' as const }] }))
+  const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })
+  expect(sections.map(s => s.id)).toEqual(['engine', 'todo-panel:planning'])
+  expect(sections.at(-1)).toMatchObject({ scope: 'session', text: expect.stringContaining('call the `plan` tool with `set` BEFORE the first action') })
+})
+
+test('no plan: 2 actions pass, the 3rd is refused; plan, reads and subagents are never refused', async ($, on) => {
+  const { plan, edit, read } = gateSetup($, on)
+  expect((await edit()).deny).toBeUndefined()
+  expect((await edit()).deny).toBeUndefined()
+  expect((await read()).deny).toBeUndefined()
+  expect((await edit('sub')).deny).toBeUndefined()
+  expect((await edit()).deny).toBe('Refused: 3+ actions with no open plan. Call plan set with the task\'s steps first.')
+  expect((await plan({ action: 'set', goal: 'G', steps: ['a'] })).deny).toBeUndefined()
+})
+
+test('open plan needs an in_progress step; all done counts as no open plan', async ($, on) => {
+  const { plan, edit } = gateSetup($, on)
+  await plan({ action: 'set', goal: 'G', steps: ['a'] })
+  expect((await edit()).deny).toMatch(/^Refused: no plan step is in_progress/)
+  expect((await edit('sub')).deny).toBeUndefined()
+  await plan({ action: 'update', step: 1, status: 'in_progress' })
+  expect((await edit()).deny).toBeUndefined()
+  await plan({ action: 'update', step: 1, status: 'done' })
+  expect((await edit()).deny).toBeUndefined()
+  expect((await edit()).deny).toBeUndefined()
+  expect((await edit()).deny).toMatch(/^Refused: 3\+ actions/)
+})
+
+test('Bash is gated at tool.check unless read-only; /todos gate off lifts every gate, /todos still toggles', async ($, on) => {
+  const { plan, edit } = gateSetup($, on)
+  on('command.register', () => ({ value: { command: 'todos' } }))
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  await plan({ action: 'set', goal: 'G', steps: ['a'] })
+  const bash = (isReadOnly?: true) => $.tool.check({ tool: 'Bash', input: { command: 'ls' }, isReadOnly } as never)
+  expect((await bash(true)).decision).toBe('allow')
+  expect(await bash()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('in_progress') })
+  expect((await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'sub' } as never) as { deny?: string }).deny).toBeUndefined()
+  expect((await edit()).deny).toMatch(/in_progress/)
+
+  const run = (args: string) => $.command.run({ command: 'todos', args } as never) as Promise<{ text: string }>
+  expect((await run('gate off')).text).toBe('Plan gates off.')
+  expect((await bash()).decision).toBe('allow')
+  expect((await edit()).deny).toBeUndefined()
+  expect((await run('gate on')).text).toBe('Plan gates on.')
+  expect((await edit()).deny).toMatch(/in_progress/)
+  expect((await run('')).text).toBe('Plan pane opened.')
 })

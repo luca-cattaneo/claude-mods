@@ -39,3 +39,5 @@ Limits: a subagent's window is guessed from its model id (Claude Code's per-mode
 ## todo-panel
 
 Adds a `plan` tool (`set` / `update` / `revise`) the model uses for tasks of 3+ steps. The plan shows in the `Plan` pane (`/todos` toggles it), as `📋 done/total` in the status line (with `⏱n` after 3 edits without a plan update), and as a one-line reminder attached to each prompt. A clickable `📋 done/total` button at the right of the prompt hint toggles the pane too. Persisted per session, restored on resume. `set` archives the previous plan (last 3 shown dim under the current one); once every step is done or dropped the reminder says the plan is complete.
+
+The system prompt tells the model to plan, and actions (`Edit`, `Write`, `NotebookEdit`, `Bash`, `Agent`, `Workflow`; read-only `Bash` excepted) are refused when there is no open plan after 2 free actions, or when no step is `in_progress`. `/todos gate off` / `/todos gate on` disable / re-enable the gates for the session.

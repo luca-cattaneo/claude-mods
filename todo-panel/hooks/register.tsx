@@ -7,10 +7,18 @@ const PANE = { id: 'todos', title: 'Plan' }
 const ICON = { done: '✔', in_progress: '▶', pending: '○', dropped: '✗' } as const
 const MARK = { done: '✅', in_progress: '🔄', pending: '🔘', dropped: '❌' } as const
 const STATUSES = Object.keys(ICON)
-const EDITING = ['Edit', 'Write', 'NotebookEdit', 'Bash']
+const ACTIONS = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Workflow']
 const plan = atom({ plugin: 'todo-panel', key: 'plan' } as const, { goal: '', steps: [] }, { shape: 'plan-2' })
 const history = atom({ plugin: 'todo-panel', key: 'history' } as const, [] as Plan[], { shape: 'history-1' })
-const edits = atom({ plugin: 'todo-panel', key: 'editsSinceUpdate' } as const, 0, { shape: 'edits-1' })
+const edits = atom({ plugin: 'todo-panel', key: 'editsSinceUpdate' } as const, 0, { shape: 'edits-1' }) // actions since the last plan call
+const gate = atom({ plugin: 'todo-panel', key: 'gate' } as const, true, { shape: 'gate-1' }) // session only: not mirrored to $.store
+const NO_PLAN = 'Refused: 3+ actions with no open plan. Call plan set with the task\'s steps first.'
+const NO_STEP = 'Refused: no plan step is in_progress. Mark the step this action belongs to (plan update), or plan revise if no step covers it.'
+const PLANNING = {
+  id: 'todo-panel:planning',
+  scope: 'session',
+  text: 'Planning: for any task of 3+ steps (edits, commands, or delegations to agents), call the `plan` tool with `set` BEFORE the first action. Before each action, the step it belongs to must be `in_progress` (`plan update`). Work no step covers → `plan revise` first. New request or goal → `plan set`. Actions are refused when these rules are broken.',
+} as const
 
 const SCHEMA = {
   type: 'object',
@@ -56,6 +64,14 @@ const apply = (p: Plan, i: PlanInput): Plan | string => {
   return 'Error: set needs goal + steps, update needs step + status, revise needs steps.'
 }
 
+// Why this main-loop action is refused, if it is.
+const refusal = async ($: EngineInterface, e: { agentId?: string }) => {
+  if (e.agentId !== undefined || !(await read($, gate))) return undefined
+  const { steps } = await read($, plan)
+  if (!steps.some(s => s.status === 'pending' || s.status === 'in_progress')) return (await read($, edits)) >= 2 ? NO_PLAN : undefined
+  return steps.some(s => s.status === 'in_progress') ? undefined : NO_STEP
+}
+
 const refresh = async ($: EngineInterface) => {
   const p = await read($, plan)
   const n = await read($, edits)
@@ -90,7 +106,23 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'todos' }, async $ => ({ text: await toggle($) }))
+  on('command.run', { command: 'todos' }, async ($, e) => {
+    const m = /^gate (on|off)$/.exec(e.args.trim())
+    if (!m) return { text: await toggle($) }
+    await update($, gate, () => m[1] === 'on')
+
+    return { text: `Plan gates ${m[1]}.` }
+  })
+
+  // No .catch on the gates: a hook that throws is skipped, so they fail open (a bug here never blocks the session).
+  on('prompt.compose', async ($, e, next) => ({ sections: [...(await next(e)).sections, PLANNING] }))
+
+  // Bash is gated here, not in tool.call: only tool.check knows e.isReadOnly before the run.
+  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+    const reason = e.isReadOnly ? undefined : await refusal($, e)
+
+    return reason ? { decision: 'deny' as const, reason } : next(e)
+  })
 
   on('tool.call', { tool: /^mcp__todo-panel__plan$/ }, async ($, e) => {
     const input = e as unknown as PlanInput
@@ -119,8 +151,12 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    if (e.tool !== 'Bash' && ACTIONS.includes(e.tool)) {
+      const deny = await refusal($, e)
+      if (deny) return { deny }
+    }
     const ran = await next(e)
-    if (e.agentId !== undefined || !EDITING.includes(e.tool) || ran.deny !== undefined || ran.isError || ran.isReadOnly)
+    if (e.agentId !== undefined || !ACTIONS.includes(e.tool) || ran.deny !== undefined || ran.isError || ran.isReadOnly)
       return ran
     await update($, edits, n => n + 1)
     await refresh($)
@@ -130,11 +166,13 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const p = await read($, plan)
-    if (!p.goal || e.command) return next(e)
+    if (e.command) return next(e)
+    // prompt.compose can be skipped by a plugin ahead of ours (seen live), so the rules also ride here while no plan is open
+    if (!p.goal) return next({ ...e, context: [...(e.context ?? []), PLANNING.text] })
     const n = await read($, edits)
     if (p.steps.length && p.steps.every(s => s.status === 'done' || s.status === 'dropped'))
-      return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" complete (${done(p)}/${p.steps.length}). For new work, call plan set.`] })
-    const line = `Plan "${p.goal}": ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}${n >= 3 ? ` · ⚠ ${n} edits since last plan update` : ''}`
+      return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" complete (${done(p)}/${p.steps.length}). ${PLANNING.text}`] })
+    const line = `Plan "${p.goal}": ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}${n >= 3 ? ` · ⚠ ${n} actions since last plan update` : ''}`
 
     return next({ ...e, context: [...(e.context ?? []), line] })
   })
