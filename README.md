@@ -6,7 +6,7 @@ Personal Claude Code mods, one folder each.
 |---|---|
 | [`model-switch`](#model-switch) | Bar under the prompt: switch model, effort and advisor in one press |
 | [`agent-statusline`](#agent-statusline) | Status row under that bar, following the open subagent |
-| [`todo-panel`](#todo-panel) | `plan` tool the model keeps up to date, a pane, a status counter and a per-prompt reminder |
+| [`todo-panel`](#todo-panel) | `plan` tool with sub-plans, a pane, a status counter and a per-prompt reminder |
 
 ```
 ❯ _
@@ -38,6 +38,4 @@ Limits: a subagent's window is guessed from its model id (Claude Code's per-mode
 
 ## todo-panel
 
-Adds a `plan` tool (`set` / `update` / `revise`) the model uses for tasks of 3+ steps. The plan shows in the `Plan` pane (`/todos` toggles it), as `📋 done/total` in the status line (with `⏱n` after 3 edits without a plan update), and as a one-line reminder attached to each prompt. A clickable `📋 done/total` button at the right of the prompt hint toggles the pane too. Persisted per session, restored on resume. `set` archives the previous plan (last 3 shown dim under the current one); once every step is done or dropped the reminder says the plan is complete.
-
-The system prompt tells the model to plan, and actions (`Edit`, `Write`, `NotebookEdit`, `Bash`, `Agent`, `Workflow`; read-only `Bash` excepted) are refused when there is no open plan after 2 free actions, or when no step is `in_progress`. `/todos gate off` / `/todos gate on` disable / re-enable the gates for the session.
+Adds a `plan` tool (`set` / `update` / `revise` / `close`) for tasks of 3+ steps; every top-level plan starts with a review step R, and step ids like `S1` from the user's plan are kept. `set` with `parent: n` opens one sub-plan under step n; a new top-level `set` needs the open plan closed first, and closed plans go to a history shown dim above the current plan (`✖` when unfinished, oldest trimmed first when the pane is short). When the main loop's turn ends, `in_progress` steps become `waiting` (⏸) and the next prompt reminder asks whether the message answers it, needs a sub-plan, or is another subject. The plan shows in the `Plan` pane (`/todos` toggles it, ✔ buttons close a plan), as `📋 done/total` in the status line and in a clickable button at the right of the prompt hint; it is persisted per session. The system prompt tells the model to plan, and actions (`Edit`, `Write`, `NotebookEdit`, `Bash`, `Agent`, `Workflow`; read-only `Bash` excepted) are refused until R is done, when there is no open plan after 2 free actions (a plan waiting on the user is not open), or when no step is `in_progress`. `/todos gate off` / `/todos gate on` disable / re-enable the gates for the session.

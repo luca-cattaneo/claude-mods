@@ -48,32 +48,33 @@ test('plan tool drives the pane, status, reminder and edit counter', async ($, o
   await $.prompt.submit(PROMPT)
   expect(context).toEqual([expect.stringMatching(/^Planning: /)])
 
-  expect((await plan({ action: 'set', goal: 'G', steps: ['a', 'b', 'c'] })).result).toBe('○ 1 a\n○ 2 b\n○ 3 c')
+  expect((await plan({ action: 'set', goal: 'G', steps: ['a', 'b', 'c'] })).result).toBe('○ R Review plan vs chat and plan files\n○ 2 a\n○ 3 b\n○ 4 c')
   expect(opened).toEqual(['todos'])
-  expect(statuses.at(-1)).toBe('📋 0/3')
+  expect(statuses.at(-1)).toBe('📋 0/4')
 
-  await plan({ action: 'update', step: 1, status: 'in_progress' })
-  expect(await rows()).toEqual(['G (0/3)', '🔄 a', '🔘 b', '🔘 c'])
-  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('✔ 1 a\n○ 2 b\n○ 3 c')
+  await plan({ action: 'update', step: 1, status: 'done' })
   await plan({ action: 'update', step: 2, status: 'in_progress' })
+  expect(await rows()).toEqual(['G (1/4)', '✔', '✅ Review plan vs chat and plan files', '🔄 a', '3 b', '4 c'])
+  expect((await plan({ action: 'update', step: 2, status: 'done' })).result).toBe('✔ R Review plan vs chat and plan files\n✔ 2 a\n○ 3 b\n○ 4 c')
+  await plan({ action: 'update', step: 3, status: 'in_progress' })
 
-  expect((await plan({ action: 'revise', steps: ['a', 'x', 'y'] })).result).toBe('✔ 1 a\n○ 2 x\n○ 3 y')
-  await plan({ action: 'update', step: 2, status: 'in_progress' })
+  expect((await plan({ action: 'revise', steps: ['a', 'x', 'y'] })).result).toBe('✔ R Review plan vs chat and plan files\n✔ 2 a\n○ 3 x\n○ 4 y')
+  await plan({ action: 'update', step: 3, status: 'in_progress' })
 
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual(['Plan "G": ✅1/3 · now: x · next: y'])
+  expect(context).toEqual(['Plan "G": ✅2/4 · now: x · next: y'])
 
   for (let i = 0; i < 3; i++) await $.tool.call({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b' })
-  expect(statuses.at(-1)).toBe('📋 1/3 · ⏱3')
+  expect(statuses.at(-1)).toBe('📋 2/4 · ⏱3')
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual(['Plan "G": ✅1/3 · now: x · next: y · ⚠ 3 actions since last plan update'])
+  expect(context).toEqual(['Plan "G": ✅2/4 · now: x · next: y · ⚠ 3 actions since last plan update'])
 
-  await plan({ action: 'update', step: 3, status: 'dropped' })
-  expect(statuses.at(-1)).toBe('📋 1/3')
+  await plan({ action: 'update', step: 4, status: 'dropped' })
+  expect(statuses.at(-1)).toBe('📋 2/4')
   expect(kept.get('plan:s1')).toMatchObject({ goal: 'G' })
 
   const bad = (await plan({ action: 'update', step: 9, status: 'done' })) as { result: string; isError?: true }
-  expect(bad.result).toBe('Error: no step 9, the plan has 3.')
+  expect(bad.result).toBe('Error: no step 9, the plan has 4.')
   expect(bad.isError).toBe(true)
 })
 
@@ -131,18 +132,23 @@ test('set archives the previous plan (max 3) and the reminder reports completion
   on('prompt.submit', (_, e) => ((context = e.context), { text: e.text, context: e.context }))
   const plan = (input: Record<string, unknown>) => $.tool.call({ tool: PLAN, ...input } as never)
 
-  await plan({ action: 'set', goal: 'A', steps: ['a', 'b'] })
+  await plan({ action: 'set', goal: 'A', steps: ['a'] })
   await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'update', step: 2, status: 'done' })
   await plan({ action: 'set', goal: 'B', steps: ['x'] })
   const ui = await $.ui.mount(PANE)
-  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['B (0/1)', '🔘 x', '▸ A (1/2)'])
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['▸ A (2/2)', 'B (0/2)', '✔', 'R Review plan vs chat and plan files', '2 x'])
   await ui.unmount()
 
   await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'update', step: 2, status: 'done' })
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual([expect.stringMatching(/^Plan "B" complete \(1\/1\)\. Planning: /)])
+  expect(context).toEqual([expect.stringMatching(/^Plan "B" complete \(2\/2\)\. Planning: /)])
 
-  for (const g of ['C', 'D', 'E']) await plan({ action: 'set', goal: g, steps: ['s'] })
+  for (const g of ['C', 'D', 'E']) {
+    await plan({ action: 'close' })
+    await plan({ action: 'set', goal: g, steps: ['s'] })
+  }
   expect((kept.get('history:s1') as { goal: string }[]).map(h => h.goal)).toEqual(['D', 'C', 'B'])
 })
 
@@ -184,7 +190,7 @@ test('prompt.compose adds the planning section last', async ($, on) => {
   on('prompt.compose', () => ({ sections: [{ id: 'engine', text: 'x', scope: 'shared' as const }] }))
   const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })
   expect(sections.map(s => s.id)).toEqual(['engine', 'todo-panel:planning'])
-  expect(sections.at(-1)).toMatchObject({ scope: 'session', text: expect.stringContaining('call the `plan` tool with `set` BEFORE the first action') })
+  expect(sections.at(-1)).toMatchObject({ scope: 'session', text: expect.stringContaining('record the plan with `plan set`') })
 })
 
 test('no plan: 2 actions pass, the 3rd is refused; plan, reads and subagents are never refused', async ($, on) => {
@@ -193,18 +199,19 @@ test('no plan: 2 actions pass, the 3rd is refused; plan, reads and subagents are
   expect((await edit()).deny).toBeUndefined()
   expect((await read()).deny).toBeUndefined()
   expect((await edit('sub')).deny).toBeUndefined()
-  expect((await edit()).deny).toBe('Refused: 3+ actions with no open plan. Call plan set with the task\'s steps first.')
+  expect((await edit()).deny).toBe('Refused: 3+ actions with no open plan (a plan waiting on the user is not open). Continue it (plan update <n> in_progress), or plan close then plan set for new work.')
   expect((await plan({ action: 'set', goal: 'G', steps: ['a'] })).deny).toBeUndefined()
 })
 
 test('open plan needs an in_progress step; all done counts as no open plan', async ($, on) => {
   const { plan, edit } = gateSetup($, on)
   await plan({ action: 'set', goal: 'G', steps: ['a'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
   expect((await edit()).deny).toMatch(/^Refused: no plan step is in_progress/)
   expect((await edit('sub')).deny).toBeUndefined()
-  await plan({ action: 'update', step: 1, status: 'in_progress' })
+  await plan({ action: 'update', step: 2, status: 'in_progress' })
   expect((await edit()).deny).toBeUndefined()
-  await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'update', step: 2, status: 'done' })
   expect((await edit()).deny).toBeUndefined()
   expect((await edit()).deny).toBeUndefined()
   expect((await edit()).deny).toMatch(/^Refused: 3\+ actions/)
@@ -215,6 +222,7 @@ test('Bash is gated at tool.check unless read-only; /todos gate off lifts every 
   on('command.register', () => ({ value: { command: 'todos' } }))
   on('tool.check', () => ({ decision: 'allow' as const }))
   await plan({ action: 'set', goal: 'G', steps: ['a'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
   const bash = (isReadOnly?: true) => $.tool.check({ tool: 'Bash', input: { command: 'ls' }, isReadOnly } as never)
   expect((await bash(true)).decision).toBe('allow')
   expect(await bash()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('in_progress') })
@@ -228,4 +236,93 @@ test('Bash is gated at tool.check unless read-only; /todos gate off lifts every 
   expect((await run('gate on')).text).toBe('Plan gates on.')
   expect((await edit()).deny).toMatch(/in_progress/)
   expect((await run('')).text).toBe('Plan pane opened.')
+})
+
+const NO_REVIEW = 'Refused: review the plan against the chat and plan files first (step R), then mark it done.'
+const turn = ($: any, agentId?: string) => $.turn.complete({ answer: '', durationMs: 0, isAborted: false, turnId: 't', reason: 'end_turn', ...(agentId && { agentId }) } as never)
+const pane = async ($: any, bodyRows = 20) => {
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows } } })
+  const out = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+  await ui.unmount()
+  return out
+}
+
+test('review step R: prepended, gates every action until done, kept by revise, reads stay free', async ($, on) => {
+  const { plan, edit, read } = gateSetup($, on)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  expect((await plan({ action: 'set', goal: 'G', steps: ['a'] })).result).toBe('○ R Review plan vs chat and plan files\n○ 2 a')
+  expect((await edit()).deny).toBe(NO_REVIEW)
+  expect((await read()).deny).toBeUndefined()
+  expect(await $.tool.check({ tool: 'Bash', input: { command: 'ls' } } as never)).toMatchObject({ decision: 'deny', reason: NO_REVIEW })
+  expect((await plan({ action: 'revise', steps: ['a', 'b'] })).result).toBe('○ R Review plan vs chat and plan files\n○ 2 a\n○ 3 b')
+  await plan({ action: 'update', step: 1, status: 'done' })
+  expect((await plan({ action: 'revise', steps: ['a', 'b'] })).result).toBe('✔ R Review plan vs chat and plan files\n○ 2 a\n○ 3 b')
+  expect((await edit()).deny).toMatch(/in_progress/)
+})
+
+test('main-loop turn.complete parks in_progress steps as waiting, subagents do not; reminder; waiting-only plan is not open', async ($, on) => {
+  const { plan, edit } = gateSetup($, on)
+  on('turn.complete', () => ({ text: '' }))
+  let context: readonly string[] | undefined
+  on('prompt.submit', (_: unknown, e: any) => ((context = e.context), { text: e.text, context: e.context }))
+  await plan({ action: 'set', goal: 'G', steps: ['S1 a', 'b'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'update', step: 2, status: 'in_progress' })
+  await turn($, 'sub')
+  expect((await pane($)).filter((t: string) => /a$/.test(t))).toEqual(['🔄 a'])
+  await turn($)
+  expect((await pane($)).filter((t: string) => /a$/.test(t))).toEqual(['⏸ a'])
+
+  await $.prompt.submit(PROMPT)
+  expect(context).toEqual(['Plan "G" waits on the user at step S1 "a". This message: (0) answers it → plan update 2 in_progress · (A) needs work first to answer it → plan set with parent: 2 (sub-plan) · (B) is another subject → plan close, then plan set.'])
+  await plan({ action: 'update', step: 3, status: 'dropped' })
+  expect((await edit()).deny).toBeUndefined()
+  expect((await edit()).deny).toBeUndefined()
+  expect((await edit()).deny).toMatch(/^Refused: 3\+ actions with no open plan/)
+})
+
+test('set while open errors; parent makes a sub-plan that update targets; finishing it returns the parent to in_progress; close', async ($, on) => {
+  const { plan } = gateSetup($, on)
+  await plan({ action: 'set', goal: 'G', steps: ['a', 'b'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  const err = await plan({ action: 'set', goal: 'H', steps: ['x'] })
+  expect(err).toMatchObject({ isError: true, result: 'Error: plan "G" is still open. Use parent: <n> if this work serves step <n>, or plan close first.' })
+
+  await plan({ action: 'update', step: 2, status: 'waiting' })
+  expect((await plan({ action: 'set', goal: 'S', steps: ['s1', 's2'], parent: 2 })).result).toBe('○ 1 s1\n○ 2 s2')
+  expect(await plan({ action: 'set', goal: 'T', steps: ['t'], parent: 3 })).toMatchObject({ isError: true })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  expect(await pane($)).toEqual(['G (1/3)', '✔', '✅ Review plan vs chat and plan files', '🔄 a', '   └ S (1/2)', '✔', '   ✅ s1', '   2 s2', '3 b'])
+  await plan({ action: 'update', step: 2, status: 'dropped' })
+  expect(await pane($)).toEqual(['G (1/3)', '✔', '✅ Review plan vs chat and plan files', '🔄 a', '   └ S (1/2) ✖', '3 b'])
+
+  await plan({ action: 'set', goal: 'S2', steps: ['q'], parent: 3 })
+  expect((await plan({ action: 'close' })).result).toBe('✔ R Review plan vs chat and plan files\n▶ 2 a\n▶ 3 b')
+  expect((await plan({ action: 'close' })).result).toBe('Plan closed.')
+  expect(await pane($)).toEqual(['No plan yet'])
+  await plan({ action: 'set', goal: 'N', steps: ['n'] })
+  expect(await pane($)).toEqual(['▸ G (1/3) ✖', 'N (0/2)', '✔', 'R Review plan vs chat and plan files', '2 n'])
+})
+
+test('sub-plan finishing by update closes it; pane close buttons; history trimmed from the top; ids padded', async ($, on) => {
+  const { plan } = gateSetup($, on)
+  await plan({ action: 'set', goal: 'G', steps: ['S1 a', 'H2: b', 'c'] })
+  expect((await pane($)).slice(2)).toEqual(['R  Review plan vs chat and plan files', 'S1 a', 'H2 b', '4  c'])
+  await plan({ action: 'set', goal: 'S', steps: ['x'], parent: 2 })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  expect((await pane($)).slice(2)).toEqual(['R  Review plan vs chat and plan files', '🔄 a', '   └ S (1/1)', 'H2 b', '4  c']) // closed: one dim line, parent back in_progress
+
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'close-top' })
+  await ui.unmount()
+  expect(await pane($)).toEqual(['No plan yet'])
+
+  for (const g of ['A', 'B', 'C']) {
+    await plan({ action: 'set', goal: g, steps: ['s'] })
+    await plan({ action: 'close' })
+  }
+  await plan({ action: 'set', goal: 'D', steps: ['s'] })
+  expect((await pane($)).filter((t: string) => t.startsWith('▸'))).toEqual(['▸ A (0/2) ✖', '▸ B (0/2) ✖', '▸ C (0/2) ✖'])
+  expect((await pane($, 5)).filter((t: string) => t.startsWith('▸'))).toEqual(['▸ B (0/2) ✖', '▸ C (0/2) ✖'])
+  expect((await pane($, 2)).filter((t: string) => t.startsWith('▸'))).toEqual([])
 })
