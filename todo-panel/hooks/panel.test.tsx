@@ -143,7 +143,7 @@ test('set archives the previous plan (max 3) and the reminder reports completion
   expect(context).toEqual([expect.stringMatching(/^Plan "B" complete \(2\/2\)\. Planning: /)])
 
   for (const g of ['C', 'D', 'E']) {
-    await plan({ action: 'close' })
+    await plan({ action: 'close', drop: true })
     await plan({ action: 'set', goal: g, steps: ['s'] })
   }
   expect((kept.get('history:s1') as { goal: string }[]).map(h => h.goal)).toEqual(['D', 'C', 'B'])
@@ -268,7 +268,7 @@ test('main-loop turn.complete parks in_progress steps as waiting, subagents do n
   expect((await pane($)).filter((t: string) => /a$/.test(t))).toEqual(['💬 a'])
 
   await $.prompt.submit(PROMPT)
-  expect(context).toEqual(['Plan "G" waits on the user at step S1 "a". This message: (0) answers it → plan update 2 in_progress · (A) needs work first to answer it → plan set with parent: 2 (sub-plan) · (B) is another subject → plan close, then plan set.'])
+  expect(context).toEqual(['Plan "G" waits on the user at step S1 "a". This message: (0) answers it → plan update 2 in_progress · (A) needs work first to answer it → plan set with parent: 2 (sub-plan) · (B) is another subject → plan close with drop: true, then plan set.'])
   await plan({ action: 'update', step: 3, status: 'dropped' })
   expect((await edit()).deny).toBeUndefined()
 })
@@ -296,10 +296,10 @@ test('set while open errors; parent makes a sub-plan that update targets; finish
   await plan({ action: 'set', goal: 'G', steps: ['a', 'b'] })
   await plan({ action: 'update', step: 1, status: 'done' })
   const err = await plan({ action: 'set', goal: 'H', steps: ['x'] })
-  expect(err).toMatchObject({ isError: true, result: 'Error: plan "G" is still open. Use parent: <n> if this work serves step <n>, or plan close first.' })
+  expect(err).toMatchObject({ isError: true, result: 'Error: plan "G" is still open. Use parent: <n> if this work serves step <n>, or plan close with drop: true first.' })
 
   await plan({ action: 'update', step: 2, status: 'waiting' })
-  expect((await plan({ action: 'set', goal: 'S', steps: ['s1', 's2'], parent: 2 })).result).toBe('1 s1\n2 s2')
+  expect((await plan({ action: 'set', goal: 'S', steps: ['s1', 's2'], parent: 2 })).result).toBe('📍 G › 2 › S\n1 s1\n2 s2\n↩ then: 3 b')
   expect(await plan({ action: 'set', goal: 'T', steps: ['t'], parent: 3 })).toMatchObject({ isError: true })
   await plan({ action: 'update', step: 1, status: 'done' })
   expect(await pane($)).toEqual(['G (0/2)', '✔', '⏳ a', '   └ S (1/2)', '   ✅ s1', '   2 s2', '3 b'])
@@ -308,7 +308,7 @@ test('set while open errors; parent makes a sub-plan that update targets; finish
 
   await plan({ action: 'set', goal: 'S2', steps: ['q'], parent: 3 })
   expect((await plan({ action: 'close' })).result).toBe('✅ R Review plan vs chat and plan files\n⏳ 2 a\n⏳ 3 b')
-  expect((await plan({ action: 'close' })).result).toBe('Plan closed.')
+  expect((await plan({ action: 'close', drop: true })).result).toBe('Plan closed.')
   expect(await pane($)).toEqual(['▸ G (0/2) ✖', 'No plan yet']) // closed plans stay visible with no plan open
   await plan({ action: 'set', goal: 'N', steps: ['n'] })
   expect(await pane($)).toEqual(['▸ G (0/2) ✖', 'N (0/1)', '2 n'])
@@ -322,12 +322,12 @@ test('sub-plan finishing by update closes it; pane close buttons; history trimme
   await plan({ action: 'update', step: 1, status: 'done' })
   expect((await pane($)).slice(1)).toEqual(['⏳ a', '   └ S (1/1)', 'H2 b', '4  c']) // closed: one dim line, parent back in_progress
 
-  await plan({ action: 'close' })
+  await plan({ action: 'close', drop: true })
   expect(await pane($)).toEqual(['▸ G (0/3) ✖', 'No plan yet'])
 
   for (const g of ['A', 'B', 'C']) {
     await plan({ action: 'set', goal: g, steps: ['s'] })
-    await plan({ action: 'close' })
+    await plan({ action: 'close', drop: true })
   }
   await plan({ action: 'set', goal: 'D', steps: ['s'] })
   expect((await pane($)).filter((t: string) => t.startsWith('▸'))).toEqual(['▸ A (0/1) ✖', '▸ B (0/1) ✖', '▸ C (0/1) ✖'])
@@ -359,7 +359,7 @@ test('sub-plans nest up to 5 levels; the 6th is refused with the open-sub error'
   await nest(plan, 5)
   expect((await pane($)).filter((t: string) => t.includes('└'))).toEqual(['   └ L2 (0/2)', '      └ L3 (0/2)', '         └ L4 (0/2)', '            └ L5 (0/2)'])
   expect(await plan({ action: 'set', goal: 'L6', steps: ['x'], parent: 1 })).toMatchObject({ isError: true, result: 'Error: a sub-plan is already open, update or close it first.' })
-  expect(await plan({ action: 'update', step: 1, status: 'done' })).toMatchObject({ result: '✅ 1 m\n2 n' }) // still acts on level 5
+  expect(await plan({ action: 'update', step: 1, status: 'done' })).toMatchObject({ result: '📍 L1 › 2 › L2 › 1 › L3 › 1 › L4 › 1 › L5\n✅ 1 m\n2 n\n↩ then: 2 n' }) // still acts on level 5
 })
 
 test('finishing a level-3 sub closes it and returns to level 2 with the parent step in_progress', async ($, on) => {
@@ -367,16 +367,16 @@ test('finishing a level-3 sub closes it and returns to level 2 with the parent s
   await plan({ action: 'set', goal: 'L1', steps: ['a'] })
   await plan({ action: 'set', goal: 'L2', steps: ['m', 'n'], parent: 2 })
   await plan({ action: 'set', goal: 'L3', steps: ['x'], parent: 1 })
-  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('⏳ 1 m\n2 n')
+  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('✅ Sub-plan "L3" done → back to "L2"\n📍 L1 › 2 › L2\n⏳ 1 m\n2 n\n↩ then: none')
   expect((await pane($)).filter((t: string) => t.includes('└'))).toEqual(['   └ L2 (0/2)', '      └ L3 (1/1)'])
-  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('✅ 1 m\n2 n') // level 2 is active again
+  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('📍 L1 › 2 › L2\n✅ 1 m\n2 n\n↩ then: none') // level 2 is active again
 })
 
 test('close at depth closes only the deepest sub-plan; every open list but the deepest has a ✔', async ($, on) => {
   const { plan } = gateSetup($, on)
   await nest(plan, 3)
   expect((await pane($)).filter((t: string) => t === '✔')).toHaveLength(2) // top + level 2, not level 3
-  expect((await plan({ action: 'close' })).result).toBe('⏳ 1 m\n2 n')
+  expect((await plan({ action: 'close' })).result).toBe('📍 L1 › 2 › L2\n⏳ 1 m\n2 n\n↩ then: none')
   expect((await pane($)).filter((t: string) => t.includes('└'))).toEqual(['   └ L2 (0/2)', '      └ L3 (0/2) ✖'])
   expect((await plan({ action: 'close' })).result).toBe('🔍 R Review plan vs chat and plan files\n⏳ 2 a')
 })
@@ -415,4 +415,37 @@ test('set and revise drop the model\'s own review steps: R covers them', async (
   const { plan } = gateSetup($, on)
   expect((await plan({ action: 'set', goal: 'G', steps: ['Review plan against chat', 'a'] })).result).toBe('🔍 R Review plan vs chat and plan files\n2 a')
   expect((await plan({ action: 'revise', steps: ['review the plan', 'a', 'b'] })).result).toBe('🔍 R Review plan vs chat and plan files\n2 a\n3 b')
+})
+
+test('update finishing a sub-plan reports it; a following close is refused and the top plan survives; drop: true abandons', async ($, on) => {
+  const { plan } = gateSetup($, on)
+  await plan({ action: 'set', goal: 'G', steps: ['a', 'b'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'set', goal: 'S', steps: ['x'], parent: 2 })
+  expect((await plan({ action: 'update', step: 1, status: 'done' })).result).toBe('✅ Sub-plan "S" done → back to "G"\n✅ R Review plan vs chat and plan files\n⏳ 2 a\n3 b')
+  expect(await plan({ action: 'close' })).toMatchObject({ isError: true, result: 'Refused: "G" still has 2 open steps (next: 2 a). The sub-plan is already closed. To abandon the plan anyway, call close with drop: true.' })
+  expect((await plan({ action: 'update', step: 2, status: 'done' })).result).toBe('✅ R Review plan vs chat and plan files\n✅ 2 a\n3 b')
+  expect((await plan({ action: 'close', drop: true })).result).toBe('Plan closed.')
+  expect(await pane($)).toEqual(['▸ G (1/2) ✖', 'No plan yet'])
+})
+
+test('closing a finished top plan needs no drop', async ($, on) => {
+  const { plan } = gateSetup($, on)
+  await plan({ action: 'set', goal: 'G', steps: ['a'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  await plan({ action: 'update', step: 2, status: 'done' })
+  expect((await plan({ action: 'close' })).result).toBe('Plan closed.')
+  expect(await pane($)).toEqual(['▸ G (1/1)', 'No plan yet'])
+})
+
+test('inside a sub-plan the tool result and the reminder show the trail and the parent\'s next steps', async ($, on) => {
+  const { plan } = gateSetup($, on)
+  let context: readonly string[] | undefined
+  on('prompt.submit', (_: unknown, e: any) => ((context = e.context), { text: e.text, context: e.context }))
+  await plan({ action: 'set', goal: 'G', steps: ['S1 a', 'S2 b', 'S3 c'] })
+  await plan({ action: 'update', step: 1, status: 'done' })
+  expect((await plan({ action: 'set', goal: 'Sub', steps: ['x', 'y'], parent: 2 })).result).toBe('📍 G › S1 › Sub\n1 x\n2 y\n↩ then: S2 b · S3 c')
+  await plan({ action: 'update', step: 1, status: 'in_progress' })
+  await $.prompt.submit(PROMPT)
+  expect(context).toEqual(['Plan "G" › S1 › "Sub": ✅0/2 · now: x · next: y · after: S2 b'])
 })

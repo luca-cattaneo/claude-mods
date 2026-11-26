@@ -37,12 +37,13 @@ const SCHEMA = {
     parent: { type: 'integer', description: 'set: 1-based step of the active plan this new plan serves (sub-plan, up to 5 levels)' },
     step: { type: 'integer', description: 'update: 1-based step number' },
     status: { enum: STATUSES, description: 'update: the step\'s new status' },
+    drop: { type: 'boolean', description: 'close: abandon a top plan that still has open steps (they become dropped)' },
   },
   required: ['action'],
 }
 
 const DESCRIPTION =
-  'Keep a plan for a long or multi-part task that changes things; questions and lookups need none, and steps are never trivial (answer the user, read one file). `set` starts one (goal + steps; `parent: n` makes it a sub-plan under step n of the active plan, nesting up to 5 levels, and a new top-level plan needs the open one closed first). `update` sets step n to in_progress when it starts, done when it ends, dropped if abandoned, waiting if it waits on the user; `revise` replaces the unfinished steps, keeping done ones. `close` archives the active plan (the sub-plan while one is open). Do not add steps only the user can do; a question to the user is a step (ask it, record the answer). A list of items worked one by one is a sub-plan, one step per item.'
+  'Keep a plan for a long or multi-part task that changes things; questions and lookups need none, and steps are never trivial (answer the user, read one file). `set` starts one (goal + steps; `parent: n` makes it a sub-plan under step n of the active plan, nesting up to 5 levels, and a new top-level plan needs the open one closed first). `update` sets step n to in_progress when it starts, done when it ends, dropped if abandoned, waiting if it waits on the user; `revise` replaces the unfinished steps, keeping done ones. A finished sub-plan closes itself; `close` only abandons: it closes the open sub-plan, or a top plan whose steps are all done (`drop: true` to abandon one with open steps). Do not add steps only the user can do; a question to the user is a step (ask it, record the answer). A list of items worked one by one is a sub-plan, one step per item.'
 
 const finished = (p: Plan) => p.steps.every(s => s.status === 'done' || s.status === 'dropped')
 const unfinished = (p: Plan) => p.steps.some(s => s.status !== 'done')
@@ -61,6 +62,13 @@ const trail = (p: Plan): number[] => {
 }
 const at = (p: Plan, path: number[]): Plan => path.reduce((q, i) => q.steps[i]!.sub!, p)
 const active = (top: Plan) => at(top, trail(top))
+// Open for the user: not done or dropped, step R excluded (hidden like in count).
+const todo = (p: Plan) => p.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.id !== 'R' && s.status !== 'done' && s.status !== 'dropped')
+// Top goal › step id › sub goal … down to the active plan; q quotes goals.
+const crumbs = (top: Plan, q = (g: string) => g) =>
+  trail(top).reduce((a, i, k, t) => { const p = at(top, t.slice(0, k)); return `${a} › ${tag(p.steps[i]!, i)} › ${q(p.steps[i]!.sub!.goal)}` }, q(top.goal))
+// The immediate parent's open steps after the one the active sub-plan serves.
+const after = (top: Plan) => { const t = trail(top), p = at(top, t.slice(0, -1)); return todo(p).filter(({ i }) => i > t.at(-1)!).map(({ s, i }) => `${tag(s, i)} ${s.text}`) }
 const isOpen = (p: Plan) => has(p, 'in_progress') || (has(p, 'pending') && !has(p, 'waiting'))
 // A pending step shows its id (the review step 🔍), any other status its emoji. Pane and tool result share it.
 const mark = (s: Step, i: number, w = 0) => s.status !== 'pending' ? MARK[s.status] : s.id === 'R' ? '🔍' : tag(s, i).padEnd(w)
@@ -78,8 +86,8 @@ const parse = (t: string): Step => {
   return m ? { id: m[1]!, text: m[2]!, status: 'pending' } : { text: t, status: 'pending' }
 }
 
-type PlanInput = { action: string; goal?: string; steps?: string[]; parent?: number; step?: number; status?: Status; level?: number }
-type State = { top: Plan; past: Plan[] }
+type PlanInput = { action: string; goal?: string; steps?: string[]; parent?: number; step?: number; status?: Status; level?: number; drop?: boolean }
+type State = { top: Plan; past: Plan[]; note?: string }
 
 // Returns the new state, or the error the model reads. `level` (set by a pane ✔: 0 = top plan, n = n-th open sub-plan) closes that list, whose open child takes its place.
 const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
@@ -98,7 +106,7 @@ const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
 
       return { top: put(touch(act, i.parent - 1, s => ({ ...parent(s), sub }))), past }
     }
-    if (!finished(top)) return `Error: plan "${top.goal}" is still open. Use parent: <n> if this work serves step <n>, or plan close first.`
+    if (!finished(top)) return `Error: plan "${top.goal}" is still open. Use parent: <n> if this work serves step <n>, or plan close with drop: true first.`
 
     return { top: { goal: sub.goal, steps: [{ id: 'R', text: REVIEW, status: 'pending' }, ...sub.steps] }, past: top.goal ? archive(top, past) : past }
   }
@@ -117,7 +125,7 @@ const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
     const next = touch(act, i.step - 1, s => ({ ...s, status }))
     if (!path.length || !finished(next)) return { top: put(next), past }
 
-    return { top: shut(next), past }
+    return { top: shut(next), past, note: `✅ Sub-plan "${act.goal}" done → back to "${at(top, path.slice(0, -1)).goal}"` }
   }
   if (i.action === 'close') {
     if (!act.goal) return 'Error: no plan to close.'
@@ -130,8 +138,12 @@ const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
       return { top: putAt(top, t.slice(0, i.level - 1), q => touch(q, t[i.level! - 1]!, s => ({ ...s, sub }))), past }
     }
     if (path.length) return { top: shut(act), past }
+    const open = todo(top)
+    // A model's close after its sub-plan closed itself would drop the whole plan: only an explicit drop abandons it.
+    if (open.length && !i.drop) return `Refused: "${top.goal}" still has ${open.length} open steps (next: ${tag(open[0]!.s, open[0]!.i)} ${open[0]!.s.text}). The sub-plan is already closed. To abandon the plan anyway, call close with drop: true.`
+    const dropped = { ...top, steps: top.steps.map(s => (s.status === 'done' ? s : { ...s, status: 'dropped' as const })) }
 
-    return { top: { goal: '', steps: [] }, past: archive(top, past) }
+    return { top: { goal: '', steps: [] }, past: archive(dropped, past) }
   }
 
   return 'Error: set needs goal + steps, update needs step + status, revise needs steps, close needs nothing.'
@@ -224,8 +236,10 @@ export const register: Register = on => {
     if (typeof out === 'string') return { result: out, text: out, isError: true as const }
     if (input.action === 'set' && !(await $.ui.panes()).some(pane => pane.id === PANE.id)) void $.ui.open(PANE)
     const p = active(out.top)
+    const nested = trail(out.top).length > 0
+    const parts = [out.note, nested && `📍 ${crumbs(out.top)}`, p.goal ? lines(p) : 'Plan closed.', nested && `↩ then: ${after(out.top).slice(0, 2).join(' · ') || 'none'}`]
 
-    return { result: p.goal ? lines(p) : 'Plan closed.' }
+    return { result: parts.filter(Boolean).join('\n') }
   })
 
   // Only the main loop's turn ends park the plan (a subagent's does not mean the user was asked something),
@@ -259,11 +273,12 @@ export const register: Register = on => {
     if (has(p, 'waiting') && !has(p, 'in_progress')) {
       const w = first(p, 'waiting')
 
-      return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" waits on the user at step ${tag(p.steps[w]!, w)} "${p.steps[w]!.text}". This message: (0) answers it → plan update ${w + 1} in_progress · (A) needs work first to answer it → plan set with parent: ${w + 1} (sub-plan) · (B) is another subject → plan close, then plan set.`] })
+      return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" waits on the user at step ${tag(p.steps[w]!, w)} "${p.steps[w]!.text}". This message: (0) answers it → plan update ${w + 1} in_progress · (A) needs work first to answer it → plan set with parent: ${w + 1} (sub-plan) · (B) is another subject → plan close with drop: true, then plan set.`] })
     }
     if (p.steps.length && finished(p))
       return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" complete (${done(p)}/${p.steps.length}). ${PLANNING.text}`] })
-    const line = `Plan "${p.goal}": ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}`
+    const sub = trail(top).length > 0
+    const line = `Plan ${crumbs(top, g => `"${g}"`)}: ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}${sub ? ` · after: ${after(top)[0] ?? 'none'}` : ''}`
 
     return next({ ...e, context: [...(e.context ?? []), line] })
   })
