@@ -8,19 +8,24 @@ const TITLE = '#4d94f0' // plan titles and step ids share it, so ids stand out f
 const MARK = { done: '✅', in_progress: '⏳', dropped: '❌', waiting: '💬' } as const
 const STATUSES = [...Object.keys(MARK), 'pending']
 const ACTIONS = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Workflow']
+const READ_AGENTS = ['Explore', 'Plan', 'claude-code-guide', 'deep-explore', 'researcher', 'web-fetch']
+const READ_CMD = /^(ls|cat|head|tail|grep|rg|find|wc|pwd|echo|which|jq|tree|file|stat|sed -n|git (status|log|diff|show))(\s|$)|^git branch( -[avr]+)*$/
+// shortcut: prefix match on a whitelist, not a shell parser (`sed -n w file`, `rg --pre` can still write); uncertain means gated. Upgrade if it blocks real reads.
+const readOnlyBash = (c: string) =>
+  !/[>`\n]|\$\(/.test(c) && c.split(/&&|\|\||;|\|/).every(s => READ_CMD.test(s.trim()) && !(/^find\b/.test(s.trim()) && /\s-(delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/.test(s)))
 const MAX_DEPTH = 5 // plan levels: the top plan is level 1
 const REVIEW = 'Review plan vs chat and plan files'
+const OWN_REVIEW = /^review (the )?plan\b/i // R is added for the model; its own review steps are duplicates
+const steps = (ts: string[]) => ts.map(parse).filter(s => !OWN_REVIEW.test(s.text))
 const plan = atom({ plugin: 'todo-panel', key: 'plan' } as const, { goal: '', steps: [] }, { shape: 'plan-2' })
 const history = atom({ plugin: 'todo-panel', key: 'history' } as const, [] as Plan[], { shape: 'history-1' })
-const edits = atom({ plugin: 'todo-panel', key: 'editsSinceUpdate' } as const, 0, { shape: 'edits-1' }) // actions since the last plan call
 const gate = atom({ plugin: 'todo-panel', key: 'gate' } as const, true, { shape: 'gate-1' }) // session only: not mirrored to $.store
-const NO_PLAN = 'Refused: 3+ actions with no open plan (a plan waiting on the user is not open). Continue it (plan update <n> in_progress), or plan close then plan set for new work.'
 const NO_STEP = 'Refused: no plan step is in_progress. Mark the step this action belongs to (plan update), or plan revise if no step covers it.'
 const NO_REVIEW = 'Refused: review the plan against the chat and plan files first (step R), then mark it done.'
 const PLANNING = {
   id: 'todo-panel:planning',
   scope: 'session',
-  text: 'Planning: record the plan with `plan set` (or `plan revise` if one exists) BEFORE any of: (a) the first action (edit, command, delegation), (b) writing or changing a plan file, (c) showing a task list or plan to the user in chat. The plan tool is the source of truth; chat and plan files repeat it. Before each action the step it belongs to must be `in_progress`. Work no step covers → `plan revise` first. A list you go through item by item (questions to ask, findings, options, files) is a sub-plan under the step it serves (`plan set` with `parent: n`), one step per item, set before the first item; sub-plans nest up to 5 levels. Every plan starts with a review step: review the plan against the chat and plan files, then mark it done. Actions are refused when these rules are broken.',
+  text: 'Planning: judge the whole task. Questions and investigation need no plan unless they are parallel (several agents) or clearly multi-step. Short change → just do it. Long or multi-part change → `plan set` before the first change. Steps are the units the user tracks, not mechanics. When the work has its own items (tests T1…, tickets, files, findings, questions), each item is one step with its id kept; never lump them into one step like "run the tests". Handing the list to one agent does not merge it: still one step per item, marked from the agent\'s report.If the list only appears mid-task (a generated test plan, a review\'s findings), open it as a sub-plan (`parent: n`) under the current step as soon as it appears, before the first item. No trivial steps (answer the user, read one file, report results). Step R (review) is added for you: never add your own review step. With a plan open: mark the step `in_progress` before each action; `plan revise` for uncovered work. Gated actions are refused when these rules are broken.',
 } as const
 
 const SCHEMA = {
@@ -37,11 +42,13 @@ const SCHEMA = {
 }
 
 const DESCRIPTION =
-  'Keep a plan for any task of 3+ steps. `set` starts one (goal + steps; `parent: n` makes it a sub-plan under step n of the active plan, nesting up to 5 levels, and a new top-level plan needs the open one closed first). `update` sets step n to in_progress when it starts, done when it ends, dropped if abandoned, waiting if it waits on the user; `revise` replaces the unfinished steps, keeping done ones. `close` archives the active plan (the sub-plan while one is open). Do not add steps only the user can do; a question to the user is a step (ask it, record the answer). A list of items worked one by one is a sub-plan, one step per item.'
+  'Keep a plan for a long or multi-part task that changes things; questions and lookups need none, and steps are never trivial (answer the user, read one file). `set` starts one (goal + steps; `parent: n` makes it a sub-plan under step n of the active plan, nesting up to 5 levels, and a new top-level plan needs the open one closed first). `update` sets step n to in_progress when it starts, done when it ends, dropped if abandoned, waiting if it waits on the user; `revise` replaces the unfinished steps, keeping done ones. `close` archives the active plan (the sub-plan while one is open). Do not add steps only the user can do; a question to the user is a step (ask it, record the answer). A list of items worked one by one is a sub-plan, one step per item.'
 
 const finished = (p: Plan) => p.steps.every(s => s.status === 'done' || s.status === 'dropped')
 const unfinished = (p: Plan) => p.steps.some(s => s.status !== 'done')
 const done = (p: Plan) => p.steps.filter(s => s.status === 'done').length
+// Pane and status counts skip step R: it is the model's gate, hidden from the user.
+const count = (p: Plan) => { const v = p.steps.filter(s => s.id !== 'R'); return `${v.filter(s => s.status === 'done').length}/${v.length}` }
 const has = (p: Plan, status: Status) => p.steps.some(s => s.status === status)
 const first = (p: Plan, status: Status) => p.steps.findIndex(s => s.status === status)
 const tag = (s: Step, i: number) => s.id ?? String(i + 1)
@@ -84,7 +91,7 @@ const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
   const shut = (sub: Plan): Plan => putAt(top, path.slice(0, -1), q => touch(q, path.at(-1)!, s => ({ ...parent(s), sub: { ...sub, closed: true } })))
 
   if (i.action === 'set' && i.goal && i.steps?.length) {
-    const sub = { goal: i.goal, steps: i.steps.map(parse) }
+    const sub = { goal: i.goal, steps: steps(i.steps) }
     if (i.parent !== undefined) {
       if (path.length + 1 >= MAX_DEPTH) return 'Error: a sub-plan is already open, update or close it first.'
       if (!act.steps[i.parent - 1]) return `Error: no step ${i.parent}, the plan has ${act.steps.length}.`
@@ -99,7 +106,7 @@ const apply = (top: Plan, past: Plan[], i: PlanInput): State | string => {
     if (!act.goal) return 'Error: no plan yet, call set first.'
     const kept = act.steps.filter(s => s.status === 'done')
     const review = !path.length ? act.steps.filter(s => s.id === 'R' && s.status !== 'done') : []
-    const added = i.steps.map(parse).filter(s => !kept.some(k => k.text === s.text) && !(!path.length && s.text === REVIEW))
+    const added = steps(i.steps).filter(s => !kept.some(k => k.text === s.text))
 
     return { top: put({ ...act, steps: [...review, ...kept, ...added] }), past }
   }
@@ -136,14 +143,13 @@ const refusal = async ($: EngineInterface, e: { agentId?: string }) => {
   const top = await read($, plan)
   if (top.steps.some(s => s.id === 'R' && s.status !== 'done')) return NO_REVIEW
   const act = active(top)
-  if (!isOpen(act)) return (await read($, edits)) >= 2 ? NO_PLAN : undefined
+  if (!isOpen(act)) return undefined
   return has(act, 'in_progress') ? undefined : NO_STEP
 }
 
 const refresh = async ($: EngineInterface) => {
   const p = await read($, plan)
-  const n = await read($, edits)
-  $.ui.status(p.goal ? `📋 ${done(p)}/${p.steps.length}${n >= 3 ? ` · ⏱${n}` : ''}` : undefined)
+  $.ui.status(p.goal ? `📋 ${count(p)}` : undefined)
 }
 
 const save = async ($: EngineInterface, top: Plan, past?: Plan[]) => {
@@ -160,12 +166,7 @@ const save = async ($: EngineInterface, top: Plan, past?: Plan[]) => {
 // The tool and the pane's close buttons share this.
 const commit = async ($: EngineInterface, input: PlanInput) => {
   const out = apply(await read($, plan), await read($, history), input)
-  await update($, edits, () => 0)
-  if (typeof out === 'string') {
-    await refresh($)
-
-    return out
-  }
+  if (typeof out === 'string') return out
   await save($, out.top, out.past)
 
   return out
@@ -212,7 +213,7 @@ export const register: Register = on => {
 
   // Bash is gated here, not in tool.call: only tool.check knows e.isReadOnly before the run.
   on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
-    const reason = e.isReadOnly ? undefined : await refusal($, e)
+    const reason = e.isReadOnly || readOnlyBash(e.input.command) ? undefined : await refusal($, e)
 
     return reason ? { decision: 'deny' as const, reason } : next(e)
   })
@@ -240,17 +241,13 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
-    if (e.tool !== 'Bash' && ACTIONS.includes(e.tool)) {
+    const free = e.tool === 'Agent' && READ_AGENTS.includes(e.subagent_type!)
+    if (e.tool !== 'Bash' && ACTIONS.includes(e.tool) && !free) {
       const deny = await refusal($, e)
       if (deny) return { deny }
     }
-    const ran = await next(e)
-    if (e.agentId !== undefined || !ACTIONS.includes(e.tool) || ran.deny !== undefined || ran.isError || ran.isReadOnly)
-      return ran
-    await update($, edits, n => n + 1)
-    await refresh($)
 
-    return ran
+    return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -259,7 +256,6 @@ export const register: Register = on => {
     if (e.command) return next(e)
     // prompt.compose can be skipped by a plugin ahead of ours (seen live), so the rules also ride here while no plan is open
     if (!p.goal) return next({ ...e, context: [...(e.context ?? []), PLANNING.text] })
-    const n = await read($, edits)
     if (has(p, 'waiting') && !has(p, 'in_progress')) {
       const w = first(p, 'waiting')
 
@@ -267,7 +263,7 @@ export const register: Register = on => {
     }
     if (p.steps.length && finished(p))
       return next({ ...e, context: [...(e.context ?? []), `Plan "${p.goal}" complete (${done(p)}/${p.steps.length}). ${PLANNING.text}`] })
-    const line = `Plan "${p.goal}": ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}${n >= 3 ? ` · ⚠ ${n} actions since last plan update` : ''}`
+    const line = `Plan "${p.goal}": ✅${done(p)}/${p.steps.length} · now: ${label(p, 'in_progress')} · next: ${label(p, 'pending')}`
 
     return next({ ...e, context: [...(e.context ?? []), line] })
   })
@@ -276,17 +272,18 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const p = await read($, plan)
     const past = await read($, history)
-    const old = (room: number) => past.slice(0, room).reverse().map(o => <Text dimColor>▸ {o.goal} ({done(o)}/{o.steps.length}){unfinished(o) ? ' ✖' : ''}</Text>)
+    const old = (room: number) => past.slice(0, room).reverse().map(o => <Text dimColor>▸ {o.goal} ({count(o)}){unfinished(o) ? ' ✖' : ''}</Text>)
     if (!p.goal) return <Box flexDirection="column">{old(Math.max(0, e.props.scroll.bodyRows - 1))}<Text dimColor>No plan yet</Text></Box>
     const tail = (q: Plan, indent: string, level: number): JSX.Element[] => {
       const w = Math.max(...q.steps.map((s, i) => tag(s, i).length))
 
       return q.steps.flatMap((s, i) => {
+        if (s.id === 'R') return [] // the model's review gate: hidden here, kept in the tool result
         const style = { done: { dimColor: true }, in_progress: { bold: true }, dropped: { dimColor: true, strikethrough: true }, pending: {}, waiting: {} }[s.status]
         const row = <Text {...style}>{indent}<Text bold color={TITLE}>{mark(s, i, w)}</Text> {s.text}</Text>
         const sub = s.sub
         if (!sub) return [row]
-        const head = `${indent}   └ ${sub.goal} (${done(sub)}/${sub.steps.length})`
+        const head = `${indent}   └ ${sub.goal} (${count(sub)})`
 
         // every open list but the deepest gets a ✔: it closes that list and its open child takes its place
         return sub.closed
@@ -302,7 +299,7 @@ export const register: Register = on => {
         {old(room)}
         <Box flexDirection="row">
           <Text bold size="title" color={TITLE}>
-            {p.goal} ({done(p)}/{p.steps.length})
+            {p.goal} ({count(p)})
           </Text>
           <Box flexGrow={1} />
           {trail(p).length > 0 && (
@@ -338,7 +335,7 @@ export const register: Register = on => {
         {below}
         <Box flexGrow={1} />
         <Button plain key="plan" dimColor={!p.goal} onPress={() => void toggle($)}>
-          <Text>{p.goal ? `📋 ${done(p)}/${p.steps.length}` : '📋'}</Text>
+          <Text>{p.goal ? `📋 ${count(p)}` : '📋'}</Text>
         </Button>
       </Box>
     )

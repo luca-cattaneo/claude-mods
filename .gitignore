@@ -2,3 +2,4 @@
 .claude-plugin/types/
 tsconfig.json
 .work-files
+node_modules/
