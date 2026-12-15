@@ -72,6 +72,7 @@ export const register: Register = on => {
     const tokens = id ? row?.tokens : (usage.context.tokens ?? 0)
     const size = !id || model === ledger.main?.model ? usage.context.window : model ? windowOf(model) : 0 // same model as the main loop: the host's real window
     const p = id ? (tokens !== undefined && size ? clamp((tokens / size) * 100) : 0) : clamp(usage.context.percent ?? 0)
+    const agentType = id ? (await $.agent.list().catch(() => [])).find(a => a.id === id)?.type : (await $.session.info().catch(() => undefined))?.agentType // agent.list() never holds the main loop: its --agent comes from session.info()
     const git = await gitSegment($, cwd).catch(() => '') // a timeout rejects
     const cols = e.viewport?.columns ?? 80 // absent where no surface measured: the middle width
     const w = cols >= 100 ? 10 : cols >= 60 ? 6 : 4
@@ -89,6 +90,7 @@ export const register: Register = on => {
         {above}
         <Text wrap="truncate-end">
           {model ? <Text color="ansi256(6)">[{prettyModel(model)}]</Text> : <Text dimColor>[--]</Text>}
+          {agentType && <Text color="ansi256(5)"> {agentType}</Text>}
           <Text> </Text>
           {tokens === undefined
             ? <Text dimColor>--</Text>
